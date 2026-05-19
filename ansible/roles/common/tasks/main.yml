@@ -1,0 +1,29 @@
+---
+- name: Update all yum packages
+  yum:
+    name: '*'
+    state: latest
+
+- name: Install prerequisite packages (git, curl)
+  yum:
+    name:
+      - curl
+      - git
+    state: present
+
+- name: Install Docker via amazon-linux-extras
+  command: amazon-linux-extras install docker -y
+  args:
+    creates: /usr/bin/docker
+
+- name: Ensure Docker service is running and enabled
+  service:
+    name: docker
+    state: started
+    enabled: yes
+
+- name: Add ec2-user to docker group
+  user:
+    name: ec2-user
+    groups: docker
+    append: yes

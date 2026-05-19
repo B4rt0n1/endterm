@@ -1,0 +1,24 @@
+---
+- name: Apply Common Configurations to All Nodes
+  hosts: all
+  become: true
+  roles:
+    - common
+
+- name: Configure Docker Swarm Cluster
+  hosts: swarm_managers, swarm_workers
+  become: true
+  roles:
+    - docker-swarm
+
+- name: Configure Kubernetes Cluster
+  hosts: k8s_master, k8s_workers
+  become: true
+  roles:
+    - kubernetes
+
+- name: Setup Monitoring Stack
+  hosts: k8s_master
+  become: true
+  roles:
+    - monitoring

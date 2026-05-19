@@ -1,0 +1,41 @@
+---
+- name: Download Helm installer script
+  get_url:
+    url: https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3
+    dest: /tmp/get_helm.sh
+    mode: '0700'
+
+- name: Execute Helm installer script
+  command: /tmp/get_helm.sh
+  args:
+    creates: /usr/local/bin/helm
+
+- name: Clean up Helm installer script
+  file:
+    path: /tmp/get_helm.sh
+    state: absent
+
+- name: Add Prometheus Helm Repository
+  become_user: ec2-user
+  command: helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+
+- name: Add Grafana Helm Repository
+  become_user: ec2-user
+  command: helm repo add grafana https://grafana.github.io/helm-charts
+
+- name: Update Helm Repositories
+  become_user: ec2-user
+  command: helm repo update
+
+- name: Create Monitoring Namespace
+  become_user: ec2-user
+  command: kubectl create namespace monitoring
+  ignore_errors: yes
+
+- name: Install Prometheus via Helm
+  become_user: ec2-user
+  command: helm upgrade --install prometheus prometheus-community/prometheus --namespace monitoring
+
+- name: Install Grafana via Helm
+  become_user: ec2-user
+  command: helm upgrade --install grafana grafana/grafana --namespace monitoring

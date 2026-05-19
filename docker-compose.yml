@@ -1,0 +1,289 @@
+
+services:
+  rabbitmq:
+    image: rabbitmq:3-management
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    restart: unless-stopped
+
+  order_db:
+    image: postgres:latest
+    environment:
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: pass
+      POSTGRES_DB: order_db
+    ports:
+      - "5444:5432"
+    volumes:
+      - ./migrations/init_order_db.sql:/docker-entrypoint-initdb.d/init_order_db.sql:ro
+
+  payment_db:
+    image: postgres:latest
+    environment:
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: pass
+      POSTGRES_DB: payment_db
+    ports:
+      - "5433:5432"
+    volumes:
+      - ./migrations/init_payment_db.sql:/docker-entrypoint-initdb.d/init_payment_db.sql:ro
+
+  auth_db:
+    image: postgres:latest
+    environment:
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: pass
+      POSTGRES_DB: auth_db
+    ports:
+      - "5434:5432"
+    restart: unless-stopped
+
+  user_db:
+    image: postgres:latest
+    environment:
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: pass
+      POSTGRES_DB: user_db
+    ports:
+      - "5435:5432"
+    restart: unless-stopped
+
+  product_db:
+    image: postgres:latest
+    environment:
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: pass
+      POSTGRES_DB: product_db
+    ports:
+      - "5436:5432"
+    restart: unless-stopped
+
+  auth-service:
+    build:
+      context: ./auth-service
+      dockerfile: Dockerfile
+    depends_on:
+      - auth_db
+    ports:
+      - "8081:8081"
+    environment:
+      DB_HOST: auth_db
+      DB_USER: user
+      DB_PASSWORD: pass
+      DB_NAME: auth_db
+      DB_PORT: 5432
+      JWT_SECRET: super-secret-key
+    restart: unless-stopped
+
+  user-service:
+    build:
+      context: ./user-service
+      dockerfile: Dockerfile
+    depends_on:
+      - user_db
+      - auth-service
+    ports:
+      - "8082:8082"
+    environment:
+      DB_HOST: user_db
+      DB_USER: user
+      DB_PASSWORD: pass
+      DB_NAME: user_db
+      DB_PORT: 5432
+    restart: unless-stopped
+
+  product-service:
+    build:
+      context: ./product-service
+      dockerfile: Dockerfile
+    depends_on:
+      - product_db
+      - redis
+    ports:
+      - "8083:8083"
+    environment:
+      DB_HOST: product_db
+      DB_USER: user
+      DB_PASSWORD: pass
+      DB_NAME: product_db
+      DB_PORT: 5432
+      REDIS_URL: redis:6379
+    restart: unless-stopped
+
+  order-service:
+    build:
+      context: ./order-service
+      dockerfile: Dockerfile
+    depends_on:
+      - order_db
+      - payment-service
+      - rabbitmq
+      - redis
+      - product-service
+      - auth-service
+    ports:
+      - "8080:8080"
+    environment:
+      POSTGRES_URL: postgres://user:pass@order_db:5432/order_db?sslmode=disable
+      PAYMENT_SERVICE_URL: payment-service:50051
+      ORDER_GRPC_PORT: :50052
+      REST_PORT: :8080
+      REDIS_URL: redis:6379
+      CACHE_TTL: 300s
+      RATE_LIMIT: 10
+      PRODUCT_SERVICE_URL: http://product-service:8083
+      AUTH_SERVICE_URL: http://auth-service:8081
+    restart: unless-stopped
+
+  payment-service:
+    build:
+      context: ./payment-service
+      dockerfile: Dockerfile
+    depends_on:
+      - payment_db
+      - rabbitmq
+    environment:
+      DB_URL: postgres://user:pass@payment_db:5432/payment_db?sslmode=disable
+      GRPC_PORT: :50051
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      RABBITMQ_QUEUE: payment.completed
+    restart: unless-stopped
+
+  notification-service:
+    build:
+      context: ./notification-service
+      dockerfile: Dockerfile
+    depends_on:
+      - rabbitmq
+      - redis
+    environment:
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      RABBITMQ_QUEUE: payment.completed
+      REDIS_URL: redis:6379
+      PROVIDER_MODE: SIMULATED
+      MOCK_FAILURE_RATE: 0.8
+      MAX_RETRIES: 5
+      RETRY_BACKOFF: 2s
+      MAILJET_API_KEY: ${MAILJET_API_KEY}
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    depends_on:
+      - auth-service
+      - user-service
+      - product-service
+      - order-service
+    ports:
+      - "3001:80"
+    environment:
+      AUTH_SERVICE_URL: http://auth-service:8081
+      USER_SERVICE_URL: http://user-service:8082
+      PRODUCT_SERVICE_URL: http://product-service:8083
+      ORDER_SERVICE_URL: http://order-service:8080
+    restart: unless-stopped
+
+  # ── Monitoring stack ────────────────────────────────────────────────────────
+
+  prometheus:
+    image: prom/prometheus:latest
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=15d"
+      - "--web.enable-lifecycle"
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:latest
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+      - loki
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_INSTALL_PLUGINS: grafana-clock-panel
+    restart: unless-stopped
+
+  loki:
+    image: grafana/loki:latest
+    ports:
+      - "3100:3100"
+    volumes:
+      - ./monitoring/loki/loki.yml:/etc/loki/local-config.yaml:ro
+      - loki_data:/tmp/loki
+    command: -config.file=/etc/loki/local-config.yaml
+    restart: unless-stopped
+
+  promtail:
+    image: grafana/promtail:latest
+    volumes:
+      - ./monitoring/promtail/promtail.yml:/etc/promtail/config.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/log:/var/log:ro
+    command: -config.file=/etc/promtail/config.yml
+    depends_on:
+      - loki
+    restart: unless-stopped
+
+  # ── Infrastructure exporters ─────────────────────────────────────────────────
+
+  node-exporter:
+    image: prom/node-exporter:latest
+    ports:
+      - "9100:9100"
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    command:
+      - "--path.procfs=/host/proc"
+      - "--path.sysfs=/host/sys"
+      - "--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)"
+    restart: unless-stopped
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:latest
+    ports:
+      - "9187:9187"
+    environment:
+      DATA_SOURCE_NAME: "postgresql://user:pass@order_db:5432/order_db?sslmode=disable"
+    depends_on:
+      - order_db
+    restart: unless-stopped
+
+  redis-exporter:
+    image: oliver006/redis_exporter:latest
+    ports:
+      - "9121:9121"
+    environment:
+      REDIS_ADDR: redis:6379
+    depends_on:
+      - redis
+    restart: unless-stopped
+
+volumes:
+  prometheus_data:
+  grafana_data:
+  loki_data:
